@@ -339,10 +339,27 @@ class FakeStateTable:
     def __init__(self) -> None:
         self.items: dict[tuple[str, str], dict] = {}
 
-    def put_item(self, Item: dict, ConditionExpression: str) -> None:  # noqa: N803
-        assert ConditionExpression == "attribute_not_exists(sk)"
+    def put_item(  # noqa: N803
+        self,
+        Item: dict,
+        ConditionExpression: str,
+        ExpressionAttributeNames: dict,
+        ExpressionAttributeValues: dict,
+    ) -> None:
+        assert (
+            ConditionExpression
+            == "attribute_not_exists(sk) OR (attribute_type(#ttl, :n) AND #ttl < :now)"
+        )
+        assert ExpressionAttributeValues[":n"] == "N"
         key = (Item["pk"], Item["sk"])
-        if key in self.items:
+        held = self.items.get(key)
+        expired = (
+            held is not None
+            and isinstance(held.get("ttl"), int)
+            and not isinstance(held.get("ttl"), bool)
+            and held["ttl"] < ExpressionAttributeValues[":now"]
+        )
+        if held is not None and not expired:
             raise ClientError(
                 {"Error": {"Code": "ConditionalCheckFailedException"}}, "PutItem"
             )

@@ -62,7 +62,7 @@ locals {
   # single dynamic block can carry all of them. fileset() reads the disk, not git, so
   # these are the same filters as local.layer_files in packaging.tf (rationale there):
   # `file()` only reads UTF-8, so a stray .pyc or .pdf would fail the plan outright,
-  # the archive's md5 is the CodeBuild trigger, so any local cache, virtualenv or
+  # the archive's md5 is a trigger of the sync, so any local cache, virtualenv or
   # build artifact would re-sync templates, and a stray .env, key or tfvars file
   # would land in the plan and state in plaintext.
   force_included_files = flatten([
@@ -287,7 +287,13 @@ resource "aws_codebuild_project" "template_sync" {
   }
 }
 
-# Trigger on YAML or SDK changes.
+# Runs again when anything the sync reads changes. The archive covers the
+# templates file and the SDK the build installs. The phone number and the
+# prefix reach the build only as environment variables, which update the
+# project in place, while the Lambdas send under a new prefix from the same
+# deploy, so each is a trigger of its own. AWS_REGION needs none: a new Region
+# replaces the project, and a replaced project replaces this resource through
+# project_arn.
 #
 # This waits for the build rather than firing and forgetting. A bare start-build
 # returns as soon as the build is queued, so a sync that fails seconds later still
@@ -296,41 +302,58 @@ resource "aws_codebuild_project" "template_sync" {
 # reminder quietly fell back to send_text.
 resource "null_resource" "trigger_template_sync" {
   triggers = {
-    source_hash = data.archive_file.template_source.output_md5
-    project_arn = aws_codebuild_project.template_sync.arn
+    source_hash     = data.archive_file.template_source.output_md5
+    project_arn     = aws_codebuild_project.template_sync.arn
+    phone_number_id = var.phone_number_id
+    template_prefix = var.template_prefix
   }
   provisioner "local-exec" {
     command = <<-EOT
       set -e
-      BUILD_ID=$(aws codebuild start-build \
-        --project-name ${aws_codebuild_project.template_sync.name} \
-        --region ${data.aws_region.current.id} \
-        --query 'build.id' --output text)
-      if [ -z "$BUILD_ID" ] || [ "$BUILD_ID" = "None" ]; then
-        echo "ERROR: could not start the template sync. Check that the AWS CLI is on PATH and that these credentials have codebuild:StartBuild on ${aws_codebuild_project.template_sync.name}." >&2
-        exit 1
-      fi
-      echo "Template sync started: $BUILD_ID"
-      echo "Waiting for build to complete..."
-      ATTEMPTS=0
+      STARTS=1
       while true; do
-        STATUS=$(aws codebuild batch-get-builds --ids "$BUILD_ID" \
+        BUILD_ID=$(aws codebuild start-build \
+          --project-name ${aws_codebuild_project.template_sync.name} \
           --region ${data.aws_region.current.id} \
-          --query 'builds[0].buildStatus' --output text || echo "")
-        case "$STATUS" in
-          SUCCEEDED) echo "Template sync completed"; break ;;
-          FAILED|FAULT|TIMED_OUT|STOPPED)
-            echo "Template sync failed: $STATUS. Logs: /aws/codebuild/${local.prefix}-template-sync" >&2
-            exit 1 ;;
-          IN_PROGRESS) ;;
-          *) echo "ERROR: could not read the status of build $BUILD_ID (got '$STATUS')." >&2; exit 1 ;;
-        esac
-        ATTEMPTS=$((ATTEMPTS + 1))
-        if [ "$ATTEMPTS" -ge 80 ]; then
-          echo "ERROR: build $BUILD_ID is still $STATUS after 20 minutes; giving up." >&2
+          --query 'build.id' --output text)
+        if [ -z "$BUILD_ID" ] || [ "$BUILD_ID" = "None" ]; then
+          echo "ERROR: could not start the template sync. Check that the AWS CLI is on PATH and that these credentials have codebuild:StartBuild on ${aws_codebuild_project.template_sync.name}." >&2
           exit 1
         fi
-        echo "Status: $STATUS — waiting..."; sleep 15
+        echo "Template sync started: $BUILD_ID"
+        echo "Waiting for build to complete..."
+        ATTEMPTS=0
+        while true; do
+          STATUS=$(aws codebuild batch-get-builds --ids "$BUILD_ID" \
+            --region ${data.aws_region.current.id} \
+            --query 'builds[0].buildStatus' --output text || echo "")
+          case "$STATUS" in
+            SUCCEEDED) echo "Template sync completed"; break ;;
+            FAILED|FAULT|TIMED_OUT|STOPPED)
+              # A build that failed in QUEUED never ran: CodeBuild could not use
+              # its service role yet, as a role or policy created moments ago
+              # can take a minute to apply. Starting it again is safe.
+              NEVER_RAN=$(aws codebuild batch-get-builds --ids "$BUILD_ID" \
+                --region ${data.aws_region.current.id} \
+                --query "length(builds[0].phases[?phaseType=='QUEUED' && (phaseStatus=='CLIENT_ERROR' || contexts[?statusCode=='CLIENT_ERROR'])])" \
+                --output text || echo 0)
+              if [ "$STATUS" = "FAILED" ] && [ "$NEVER_RAN" = "1" ] && [ "$STARTS" -lt 6 ]; then
+                echo "Build $BUILD_ID could not start (CLIENT_ERROR while queued, usually IAM permissions not yet applied); starting it again in $((STARTS * 20)) s" >&2
+                sleep $((STARTS * 20)); STARTS=$((STARTS + 1)); continue 2
+              fi
+              echo "Template sync failed: $STATUS. Logs: /aws/codebuild/${local.prefix}-template-sync" >&2
+              exit 1 ;;
+            IN_PROGRESS) ;;
+            *) echo "ERROR: could not read the status of build $BUILD_ID (got '$STATUS')." >&2; exit 1 ;;
+          esac
+          ATTEMPTS=$((ATTEMPTS + 1))
+          if [ "$ATTEMPTS" -ge 80 ]; then
+            echo "ERROR: build $BUILD_ID is still $STATUS after 20 minutes; giving up." >&2
+            exit 1
+          fi
+          echo "Status: $STATUS — waiting..."; sleep 15
+        done
+        break
       done
     EOT
   }
