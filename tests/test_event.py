@@ -285,7 +285,7 @@ def test_handler_returns_400_for_missing_event_type(provider, memory_writer):
     ['{"event_type":"unregistered","data":{}}', '{"event_type":'],
     ids=["unknown-event-type", "malformed-json"],
 )
-def test_handler_refuses_bad_sns_message_before_routing(
+def test_bad_sns_message_runs_no_handler_and_is_logged(
     provider, memory_writer, caplog, message
 ):
     """A bad message forwarded by the event API is refused at the SNS consumer."""
