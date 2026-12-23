@@ -517,7 +517,12 @@ def handle_list_all_phone_numbers(_params, _body):
         return _error(502, bindings_error)
     if unread:
         # An unread entry may own a phone; don't present it as unbound.
-        return failure_response(502, bindings_error)
+        names = ", ".join(unread)
+        return failure_response(
+            502,
+            f"Could not read the registry entries of: {names}. Fix or remove them, then reload.",
+            unreadStacks=unread,
+        )
 
     try:
         eum = boto3.client("socialmessaging", region_name=REGION)

@@ -156,13 +156,22 @@ def test_list_uses_current_bindings_after_an_unbind_in_another_container(eum, mo
 
 def test_list_does_not_label_numbers_unbound_when_a_registry_entry_is_unreadable(eum, monkeypatch):
     from routes import phone_numbers
+    from shared import registry
 
-    monkeypatch.setattr(phone_numbers, "_read_all_registries", lambda: ({}, ["bot-dev"]))
+    def unexpected_registry_read():
+        pytest.fail("The route must use the patched registry reader")
+
+    monkeypatch.setattr(registry, "get_all_registries", unexpected_registry_read)
+    monkeypatch.setattr(registry, "read_all_registries", unexpected_registry_read)
+    monkeypatch.setattr(phone_numbers, "_get_all_registries", unexpected_registry_read, raising=False)
+    monkeypatch.setattr(phone_numbers, "_read_all_registries", lambda: ({}, ["bot-dev", "shop-prod"]))
 
     response = phone_numbers.handle_list_all_phone_numbers({}, {})
 
     assert response["statusCode"] == 502
-    assert "Could not read phone number bindings" in json.loads(response["body"])["error"]
+    body = json.loads(response["body"])
+    assert "bot-dev, shop-prod" in body["error"]
+    assert body["unreadStacks"] == ["bot-dev", "shop-prod"]
     eum.list_linked_whatsapp_business_accounts.assert_not_called()
 
 
