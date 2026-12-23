@@ -109,8 +109,8 @@ The backend makes that request itself, with the stack's Events API key and webho
 ### Templates
 
 A cross-stack view of every WhatsApp message template on your deployed stacks.
-Columns show template name, stack, category, language, Meta approval status, and
-last-synced time. Click a template name to open a WhatsApp-style preview.
+Columns show template name, stack, category, language and Meta approval status.
+Click a template name to open a WhatsApp-style preview.
 
 Templates that Meta has reclassified are flagged with a "was &lt;category&gt;"
 badge and summarized in a warning banner, because a UTILITY → MARKETING move
